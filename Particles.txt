@@ -1,0 +1,329 @@
+package dusk.honoda.systems.modules.modules.visuals;
+
+import com.mojang.blaze3d.platform.GlStateManager.DstFactor;
+import com.mojang.blaze3d.platform.GlStateManager.SrcFactor;
+import com.mojang.blaze3d.systems.RenderSystem;
+import java.util.ArrayList;
+import java.util.List;
+import dusk.honoda.Honoda;
+import dusk.honoda.systems.event.EventListener;
+import dusk.honoda.systems.event.impl.game.AttackEvent;
+import dusk.honoda.systems.event.impl.render.Render3DEvent;
+import dusk.honoda.systems.modules.api.ModuleCategory;
+import dusk.honoda.systems.modules.api.ModuleInfo;
+import dusk.honoda.systems.modules.impl.BaseModule;
+import dusk.honoda.systems.modules.modules.themes.ThemeManager;
+import dusk.honoda.utility.animation.base.Animation;
+import dusk.honoda.utility.animation.base.Easing;
+import dusk.honoda.utility.colors.ColorRGBA;
+import dusk.honoda.utility.math.MathUtility;
+import dusk.honoda.utility.render.Draw3DUtility;
+import dusk.honoda.utility.render.DrawUtility;
+import dusk.honoda.utility.render.RenderUtility;
+import dusk.honoda.utility.render.Utils;
+import dusk.honoda.utility.time.Timer;
+import net.minecraft.client.gl.ShaderProgramKeys;
+import net.minecraft.client.render.BufferBuilder;
+import net.minecraft.client.render.BufferRenderer;
+import net.minecraft.client.render.BuiltBuffer;
+import net.minecraft.client.render.Camera;
+import net.minecraft.client.render.VertexFormats;
+import net.minecraft.client.render.VertexFormat.DrawMode;
+import net.minecraft.client.util.math.MatrixStack;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.Vec3d;
+import org.joml.Quaternionf;
+
+@ModuleInfo(name = "Particles", category = ModuleCategory.VISUALS, desc = "Частицы при ударе игрока")
+public class Particles extends BaseModule {
+   private final List<Particles.Particle> particles = new ArrayList<>();
+   private final EventListener<AttackEvent> onAttack = event -> {
+      Entity target = event.getEntity();
+      if (target != null) {
+         int particleCount = (int) MathUtility.random(5, 10);
+         for (int i = 0; i < particleCount; i++) {
+            Vec3d spawnPos = target.getPos().add(
+               MathUtility.random(-0.5, 0.5),
+               MathUtility.random(-target.getHeight()/2, target.getHeight()/2),
+               MathUtility.random(-0.5, 0.5)
+            );
+            
+            Vec3d motion = new Vec3d(
+               MathUtility.random(-2.0, 2.0),
+               MathUtility.random(1.0, 3.0),
+               MathUtility.random(-2.0, 2.0)
+            );
+            
+            Vec3d rotateMotion = new Vec3d(
+               MathUtility.random(-2.0, 2.0),
+               MathUtility.random(-2.0, 2.0),
+               MathUtility.random(-2.0, 2.0)
+            );
+            
+            this.particles.add(
+               new Particles.Particle(
+                  spawnPos,
+                  Vec3d.ZERO,
+                  motion,
+                  rotateMotion,
+                  (long) MathUtility.random(800, 1500),
+                  MathUtility.random(0.15F, 0.25F)
+               )
+            );
+         }
+      }
+   };
+   
+   private final EventListener<Render3DEvent> on3DRender = event -> {
+      MatrixStack ms = event.getMatrices();
+      Camera camera = mc.gameRenderer.getCamera();
+      Vec3d cameraPos = camera.getPos();
+      ms.push();
+      RenderSystem.enableBlend();
+      RenderSystem.blendFunc(SrcFactor.SRC_ALPHA, DstFactor.ONE);
+      RenderSystem.enableDepthTest();
+      RenderSystem.disableCull();
+      RenderSystem.depthMask(false);
+      Identifier id = Honoda.id("textures/bloom.png");
+      RenderSystem.setShaderTexture(0, id);
+      RenderSystem.setShader(ShaderProgramKeys.POSITION_TEX_COLOR);
+      BufferBuilder builder = RenderSystem.renderThreadTesselator().begin(DrawMode.QUADS, VertexFormats.POSITION_TEXTURE_COLOR);
+
+      for (Particles.Particle particle : this.particles) {
+         Vec3d pos = Utils.getInterpolatedPos(particle.prev, particle.pos, event.getTickDelta());
+         float bigSize = 4.0F * particle.size;
+         ms.push();
+         RenderUtility.prepareMatrices(ms, pos);
+         ms.multiply(camera.getRotation());
+         DrawUtility.drawImage(
+            ms,
+            builder,
+            (double)(-bigSize / 2.0F),
+            (double)(-bigSize / 2.0F),
+            0.0,
+            (double)bigSize,
+            (double)bigSize,
+            ThemeManager.getInstance().getVisualColor().withAlpha(255.0F * particle.alpha.getValue() * 0.4F)
+         );
+         ms.pop();
+      }
+
+      BuiltBuffer builtLinesBuffer1 = builder.endNullable();
+      if (builtLinesBuffer1 != null) {
+         BufferRenderer.drawWithGlobalProgram(builtLinesBuffer1);
+      }
+
+      RenderSystem.depthMask(true);
+      RenderSystem.setShaderTexture(0, 0);
+      RenderSystem.disableBlend();
+      RenderSystem.enableCull();
+      RenderSystem.disableDepthTest();
+      ms.pop();
+      
+      RenderSystem.enableBlend();
+      RenderSystem.disableDepthTest();
+      RenderSystem.blendFunc(SrcFactor.SRC_ALPHA, DstFactor.ONE);
+      RenderSystem.enableDepthTest();
+      RenderSystem.disableCull();
+      RenderSystem.depthMask(false);
+      RenderSystem.setShader(ShaderProgramKeys.POSITION_COLOR);
+      BufferBuilder linesBuffer = RenderSystem.renderThreadTesselator().begin(DrawMode.DEBUG_LINES, VertexFormats.POSITION_COLOR);
+
+      for (Particles.Particle particle : this.particles) {
+         particle.alpha.update(!particle.timer.finished(particle.liveTicks));
+         Vec3d pos = Utils.getInterpolatedPos(particle.prev, particle.pos, event.getTickDelta());
+         Vec3d rot = Utils.getInterpolatedPos(particle.prevRot, particle.rotate, event.getTickDelta());
+         ms.push();
+         ms.translate(pos.add(-cameraPos.getX(), -cameraPos.getY(), -cameraPos.getZ()));
+         ms.multiply(new Quaternionf().rotationXYZ((float)rot.x, (float)rot.y, (float)rot.z));
+         ms.scale(particle.size, particle.size, particle.size);
+         
+        
+         float cubeSize = 1.0f;
+         float dashLength = cubeSize * 0.3f;
+         float gapLength = cubeSize * 0.2f;
+         ColorRGBA color = ThemeManager.getInstance().getVisualColor().withAlpha(205.0F * particle.alpha.getValue());
+         
+       
+         this.drawDashedRoundedRectangle(ms, linesBuffer, -cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, cubeSize/2, cubeSize, dashLength, gapLength, color);
+         this.drawDashedRoundedRectangle(ms, linesBuffer, -cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, -cubeSize/2, cubeSize, dashLength, gapLength, color);
+         this.drawDashedRoundedRectangleXZ(ms, linesBuffer, -cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, cubeSize/2, cubeSize, dashLength, gapLength, color);
+         this.drawDashedRoundedRectangleXZ(ms, linesBuffer, -cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, -cubeSize/2, cubeSize, dashLength, gapLength, color);
+         this.drawDashedRoundedRectangleYZ(ms, linesBuffer, -cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, -cubeSize/2, cubeSize, dashLength, gapLength, color);
+         this.drawDashedRoundedRectangleYZ(ms, linesBuffer, cubeSize/2, -cubeSize/2, cubeSize/2, cubeSize/2, cubeSize/2, cubeSize, dashLength, gapLength, color);
+         
+         ms.pop();
+      }
+
+      BuiltBuffer builtLinesBuffer = linesBuffer.endNullable();
+      if (builtLinesBuffer != null) {
+         BufferRenderer.drawWithGlobalProgram(builtLinesBuffer);
+      }
+
+      RenderSystem.depthMask(true);
+      RenderSystem.defaultBlendFunc();
+      RenderSystem.enableCull();
+      RenderSystem.enableDepthTest();
+      RenderSystem.disableBlend();
+   };
+
+   @Override
+   public void onEnable() {
+      Honoda.getInstance().getEventManager().subscribe(onAttack);
+      Honoda.getInstance().getEventManager().subscribe(on3DRender);
+      super.onEnable();
+   }
+
+   @Override
+   public void onDisable() {
+      Honoda.getInstance().getEventManager().unsubscribe(onAttack);
+      Honoda.getInstance().getEventManager().unsubscribe(on3DRender);
+      this.particles.clear();
+      super.onDisable();
+   }
+
+   @Override
+   public void tick() {
+      this.particles.removeIf(particlex -> particlex.alpha.getValue() == 0.0F && particlex.timer.finished(particlex.liveTicks));
+
+      for (Particles.Particle particle : this.particles) {
+         particle.tick();
+      }
+   }
+
+   static class Particle {
+      Vec3d prev;
+      Vec3d prevRot;
+      Vec3d pos;
+      Vec3d rotate;
+      Vec3d motion;
+      Vec3d rotateMotion;
+      final long liveTicks;
+      float size;
+      final Timer timer = new Timer();
+      final Animation alpha = new Animation(300L, Easing.FIGMA_EASE_IN_OUT);
+
+      public Particle(Vec3d pos, Vec3d rotate, Vec3d motion, Vec3d rotateMotion, long liveTicks, float size) {
+         this.pos = pos;
+         this.rotate = rotate;
+         this.motion = motion.multiply(0.04F);
+         this.rotateMotion = rotateMotion.multiply(0.04F);
+         this.liveTicks = liveTicks;
+         this.size = size;
+         this.prevRot = rotate;
+         this.prev = pos;
+         this.alpha.setDuration(1000L);
+      }
+
+      void tick() {
+         this.prev = this.pos;
+         this.prevRot = this.rotate;
+         this.pos = this.pos.add(this.motion);
+         this.rotate = this.rotate.add(this.rotateMotion);
+         this.motion = this.motion.multiply(0.98);
+         this.rotateMotion = this.rotateMotion.multiply(0.98);
+      }
+   }
+
+  
+   private void drawDashedRoundedRectangle(MatrixStack ms, BufferBuilder buffer, float x1, float y1, float x2, float y2, float z, float cubeSize, float dashLength, float gapLength, ColorRGBA color) {
+      float radius = Math.min(Math.abs(x2 - x1), Math.abs(y2 - y1)) * 0.1f;
+      
+     
+      this.drawDashedLineWithRoundedEndsXY(ms, buffer, x1 - radius, y1, x2 + radius, y1, z, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXY(ms, buffer, x1 - radius, y2, x2 + radius, y2, z, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXY(ms, buffer, x1, y1 - radius, x1, y2 + radius, z, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXY(ms, buffer, x2, y1 - radius, x2, y2 + radius, z, dashLength, gapLength, color);
+   }
+
+  
+   private void drawDashedRoundedRectangleXZ(MatrixStack ms, BufferBuilder buffer, float x1, float z1, float x2, float z2, float y, float cubeSize, float dashLength, float gapLength, ColorRGBA color) {
+      float radius = Math.min(Math.abs(x2 - x1), Math.abs(z2 - z1)) * 0.1f;
+      
+      this.drawDashedLineWithRoundedEndsXZ(ms, buffer, x1 - radius, z1, x2 + radius, z1, y, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXZ(ms, buffer, x1 - radius, z2, x2 + radius, z2, y, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXZ(ms, buffer, x1, z1 - radius, x1, z2 + radius, y, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsXZ(ms, buffer, x2, z1 - radius, x2, z2 + radius, y, dashLength, gapLength, color);
+   }
+
+  
+   private void drawDashedRoundedRectangleYZ(MatrixStack ms, BufferBuilder buffer, float y1, float z1, float y2, float z2, float x, float cubeSize, float dashLength, float gapLength, ColorRGBA color) {
+      float radius = Math.min(Math.abs(y2 - y1), Math.abs(z2 - z1)) * 0.1f;
+      
+      
+      this.drawDashedLineWithRoundedEndsYZ(ms, buffer, y1 - radius, z1, y2 + radius, z1, x, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsYZ(ms, buffer, y1 - radius, z2, y2 + radius, z2, x, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsYZ(ms, buffer, y1, z1 - radius, y2, z2 + radius, x, dashLength, gapLength, color);
+      this.drawDashedLineWithRoundedEndsYZ(ms, buffer, y1, z1 - radius, y2, z2 + radius, x, dashLength, gapLength, color);
+   }
+
+  
+   private void drawDashedLineWithRoundedEndsXY(MatrixStack ms, BufferBuilder buffer, float x1, float y1, float x2, float y2, float z, float dashLength, float gapLength, ColorRGBA color) {
+      float totalLength = (float)Math.sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+      float currentPos = 0;
+      
+      while (currentPos < totalLength) {
+         float segmentStart = currentPos;
+         float segmentEnd = Math.min(currentPos + dashLength, totalLength);
+         
+         float ratio1 = segmentStart / totalLength;
+         float ratio2 = segmentEnd / totalLength;
+         
+         float startX = x1 + (x2 - x1) * ratio1;
+         float startY = y1 + (y2 - y1) * ratio1;
+         float endX = x1 + (x2 - x1) * ratio2;
+         float endY = y1 + (y2 - y1) * ratio2;
+         
+         Draw3DUtility.drawLine(ms, buffer, new Vec3d(startX, startY, z), new Vec3d(endX, endY, z), color);
+         
+         currentPos = segmentEnd + gapLength;
+      }
+   }
+
+  
+   private void drawDashedLineWithRoundedEndsXZ(MatrixStack ms, BufferBuilder buffer, float x1, float z1, float x2, float z2, float y, float dashLength, float gapLength, ColorRGBA color) {
+      float totalLength = (float)Math.sqrt((x2 - x1) * (x2 - x1) + (z2 - z1) * (z2 - z1));
+      float currentPos = 0;
+      
+      while (currentPos < totalLength) {
+         float segmentStart = currentPos;
+         float segmentEnd = Math.min(currentPos + dashLength, totalLength);
+         
+         float ratio1 = segmentStart / totalLength;
+         float ratio2 = segmentEnd / totalLength;
+         
+         float startX = x1 + (x2 - x1) * ratio1;
+         float startZ = z1 + (z2 - z1) * ratio1;
+         float endX = x1 + (x2 - x1) * ratio2;
+         float endZ = z1 + (z2 - z1) * ratio2;
+         
+         Draw3DUtility.drawLine(ms, buffer, new Vec3d(startX, y, startZ), new Vec3d(endX, y, endZ), color);
+         
+         currentPos = segmentEnd + gapLength;
+      }
+   }
+
+  
+   private void drawDashedLineWithRoundedEndsYZ(MatrixStack ms, BufferBuilder buffer, float y1, float z1, float y2, float z2, float x, float dashLength, float gapLength, ColorRGBA color) {
+      float totalLength = (float)Math.sqrt((y2 - y1) * (y2 - y1) + (z2 - z1) * (z2 - z1));
+      float currentPos = 0;
+      
+      while (currentPos < totalLength) {
+         float segmentStart = currentPos;
+         float segmentEnd = Math.min(currentPos + dashLength, totalLength);
+         
+         float ratio1 = segmentStart / totalLength;
+         float ratio2 = segmentEnd / totalLength;
+         
+         float startY = y1 + (y2 - y1) * ratio1;
+         float startZ = z1 + (z2 - z1) * ratio1;
+         float endY = y1 + (y2 - y1) * ratio2;
+         float endZ = z1 + (z2 - z1) * ratio2;
+         
+         Draw3DUtility.drawLine(ms, buffer, new Vec3d(x, startY, startZ), new Vec3d(x, endY, endZ), color);
+         
+         currentPos = segmentEnd + gapLength;
+      }
+   }
+}
